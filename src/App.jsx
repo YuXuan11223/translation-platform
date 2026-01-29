@@ -1,6 +1,39 @@
 import { useState, useMemo, useEffect, useRef } from 'react'
 import './index.css'
 
+// 导入语言文件作为原始文本
+import localeCnRaw from './language/locale_iso_cn.dart?raw'
+
+// 导入 AI 翻译文件 (按语言)
+// 韩语
+import aiTranslationKoChatGPT from './language/locale_iso_ko_ai_chat.json'
+import aiTranslationKoGemini from './language/locale_iso_ko_ai_gemini.json'
+
+// AI 翻译文件映射（按语言代码）
+const aiTranslationMap = {
+  ko: {
+    chatgpt: aiTranslationKoChatGPT,
+    gemini: aiTranslationKoGemini,
+  },
+  // 其他语言可以在这里添加，例如：
+  // ja: { chatgpt: aiTranslationJaChatGPT, gemini: aiTranslationJaGemini },
+}
+
+// 解析 dart 文件中的 key-value 对
+const parseLocaleFile = (content) => {
+  const map = {}
+  // 匹配 "key": "value" 格式
+  const regex = /"([^"]+)":\s*"([^"]*)"/g
+  let match
+  while ((match = regex.exec(content)) !== null) {
+    map[match[1]] = match[2]
+  }
+  return map
+}
+
+// 解析后的中文翻译映射
+const chineseLocaleMap = parseLocaleFile(localeCnRaw)
+
 // 使用 Vite 的 import.meta.glob 自动读取 UIscreen 文件夹中的所有图片
 const imageModules = import.meta.glob('./UIscreen/*.{png,jpg,jpeg,gif,webp}', { eager: true, as: 'url' })
 
@@ -59,7 +92,96 @@ function App() {
   // 控制Key可见性
   const [visibleKeys, setVisibleKeys] = useState({})
 
+  // 翻译目标语言
+  const [targetLanguage, setTargetLanguage] = useState('ja')
+  const languageOptions = [
+    { code: 'ja', name: '日本語 (日语)' },
+    { code: 'ko', name: '한국어 (韩语)' },
+    { code: 'fr', name: 'Français (法语)' },
+    { code: 'de', name: 'Deutsch (德语)' },
+    { code: 'es', name: 'Español (西班牙语)' },
+    { code: 'pt', name: 'Português (葡萄牙语)' },
+    { code: 'ru', name: 'Русский (俄语)' },
+    { code: 'ar', name: 'العربية (阿拉伯语)' },
+    { code: 'th', name: 'ไทย (泰语)' },
+    { code: 'vi', name: 'Tiếng Việt (越南语)' },
+    { code: 'id', name: 'Bahasa Indonesia (印尼语)' },
+  ]
+
   const currentAnnotations = selectedImage ? (annotations[selectedImage.fileName] || []) : []
+
+  // 保存提示状态
+  const [saveSuccess, setSaveSuccess] = useState(false)
+
+  // 翻译者保存（只保存到 localStorage，不导出）
+  const handleSaveTranslations = () => {
+    // 数据已经自动保存到 localStorage，这里只显示提示
+    setSaveSuccess(true)
+    setTimeout(() => setSaveSuccess(false), 2000)
+  }
+
+  // 管理员导出翻译结果
+  const handleExportTranslations = (langCode) => {
+    const result = {}
+    const aiTranslations = aiTranslationMap[langCode] || {}
+
+    // 遍历所有图片的所有标注
+    Object.values(annotations).flat().forEach(annotation => {
+      const key = annotation.key
+
+      // 如果 key 没有匹配上中文语言文件，跳过
+      if (!chineseLocaleMap[key]) {
+        return
+      }
+
+      // 获取 AI 翻译
+      const chatgptVal = aiTranslations.chatgpt?.[key] || ''
+      const geminiVal = aiTranslations.gemini?.[key] || ''
+
+      let finalTranslation = ''
+
+      // 优先级1: 译者翻译
+      if (annotation.translation && annotation.translation.trim()) {
+        finalTranslation = annotation.translation.trim()
+      }
+      // 优先级2: AI翻译
+      else if (chatgptVal || geminiVal) {
+        // 如果两个AI翻译一致
+        if (chatgptVal === geminiVal) {
+          finalTranslation = chatgptVal
+        }
+        // 如果不一致
+        else {
+          // 用译者选定的
+          if (annotation.selectedAI === 'chatgpt' && chatgptVal) {
+            finalTranslation = chatgptVal
+          } else if (annotation.selectedAI === 'gemini' && geminiVal) {
+            finalTranslation = geminiVal
+          }
+          // 没选则默认用 Gemini
+          else {
+            finalTranslation = geminiVal || chatgptVal
+          }
+        }
+      }
+
+      // 有翻译内容才保存
+      if (finalTranslation) {
+        result[key] = finalTranslation
+      }
+    })
+
+    // 生成并下载 JSON 文件
+    const blob = new Blob([JSON.stringify(result, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `translation_${langCode}_${new Date().toISOString().slice(0,10)}.json`
+    document.body.appendChild(a)
+    a.click()
+    document.body.removeChild(a)
+    URL.revokeObjectURL(url)
+  }
 
   // 开始框选（仅在标注模式下生效）
   const handleMouseDown = (e) => {
@@ -107,11 +229,14 @@ function App() {
   const handleSaveAnnotation = () => {
     if (!newAnnotation || !formKey.trim()) return
 
+    const keyTrimmed = formKey.trim()
     const newItem = {
       id: Date.now(),
-      key: formKey.trim(),
+      key: keyTrimmed,
       link: formLink.trim(),
       rect: newAnnotation.rect,
+      // 自动从语言文件查找中文参考
+      refChinese: chineseLocaleMap[keyTrimmed] || '',
     }
 
     setAnnotations(prev => ({
@@ -325,6 +450,33 @@ function App() {
               </div>
             </div>
 
+            {/* 导出区域 */}
+            <div className="export-section">
+              <h3>导出翻译</h3>
+              <div className="export-row">
+                <select
+                  className="export-select"
+                  value={targetLanguage}
+                  onChange={(e) => setTargetLanguage(e.target.value)}
+                >
+                  {languageOptions.map(lang => (
+                    <option key={lang.code} value={lang.code}>{lang.name}</option>
+                  ))}
+                </select>
+                <button
+                  className="export-btn"
+                  onClick={() => handleExportTranslations(targetLanguage)}
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/>
+                    <polyline points="7 10 12 15 17 10"/>
+                    <line x1="12" y1="15" x2="12" y2="3"/>
+                  </svg>
+                  导出
+                </button>
+              </div>
+            </div>
+
             <div className="translation-list">
               <h3>翻译词条</h3>
 
@@ -348,6 +500,13 @@ function App() {
                       onChange={(e) => setFormKey(e.target.value)}
                       autoFocus
                     />
+                    {formKey && (
+                      <div className={`key-match-hint ${chineseLocaleMap[formKey] ? 'matched' : 'not-matched'}`}>
+                        {chineseLocaleMap[formKey]
+                          ? `✓ 匹配: ${chineseLocaleMap[formKey]}`
+                          : '✗ 未找到匹配的 key'}
+                      </div>
+                    )}
                   </div>
                   <div className="card-field">
                     <label>跳转链接</label>
@@ -407,12 +566,24 @@ function App() {
                         setAnnotations(prev => ({
                           ...prev,
                           [selectedImage.fileName]: prev[selectedImage.fileName].map(item =>
-                            item.id === a.id ? { ...item, key: newKey } : item
+                            item.id === a.id ? {
+                              ...item,
+                              key: newKey,
+                              // 自动更新中文参考
+                              refChinese: chineseLocaleMap[newKey] || ''
+                            } : item
                           )
                         }))
                       }}
                       onClick={(e) => e.stopPropagation()}
                     />
+                    {a.key && (
+                      <div className={`key-match-hint ${chineseLocaleMap[a.key] ? 'matched' : 'not-matched'}`}>
+                        {chineseLocaleMap[a.key]
+                          ? `✓ 匹配: ${chineseLocaleMap[a.key]}`
+                          : '✗ 未找到匹配的 key'}
+                      </div>
+                    )}
                   </div>
                   <div className="card-field">
                     <label>跳转链接</label>
@@ -447,6 +618,18 @@ function App() {
         {/* 翻译者界面 */}
         {role === 'translator' && (
           <>
+            <div className="language-selector">
+              <label>翻译目标语言</label>
+              <select
+                value={targetLanguage}
+                onChange={(e) => setTargetLanguage(e.target.value)}
+              >
+                {languageOptions.map(lang => (
+                  <option key={lang.code} value={lang.code}>{lang.name}</option>
+                ))}
+              </select>
+            </div>
+
             <div className="stats">
               <h3>翻译进度</h3>
               <div className="stat-item">
@@ -503,7 +686,7 @@ function App() {
                   <div className="reference-row">
                     <div className="reference-item">
                       <label>中文参考</label>
-                      <div className="reference-value">{a.refChinese || '暂无'}</div>
+                      <div className="reference-value">{a.refChinese || chineseLocaleMap[a.key] || '暂无'}</div>
                     </div>
                     <div className="reference-item">
                       <label>英文参考</label>
@@ -511,18 +694,90 @@ function App() {
                     </div>
                   </div>
 
-                  {/* 第二排：AI翻译 */}
-                  <div className="ai-translation-row">
-                    <label>AI 翻译</label>
-                    <div className="ai-translation-value">{a.aiTranslation || '暂无AI翻译'}</div>
-                  </div>
+                  {/* 第二排：AI翻译 (ChatGPT + Gemini) */}
+                  {(() => {
+                    // 根据目标语言获取对应的 AI 翻译
+                    const aiTranslations = aiTranslationMap[targetLanguage] || {}
+                    const chatgptVal = aiTranslations.chatgpt?.[a.key] || ''
+                    const geminiVal = aiTranslations.gemini?.[a.key] || ''
+                    const isDifferent = chatgptVal && geminiVal && chatgptVal !== geminiVal
+                    const isSelectedChatGPT = a.selectedAI === 'chatgpt'
+                    const isSelectedGemini = a.selectedAI === 'gemini'
+
+                    const handleSelectAI = (source) => {
+                      setAnnotations(prev => ({
+                        ...prev,
+                        [selectedImage.fileName]: prev[selectedImage.fileName].map(item =>
+                          item.id === a.id ? {
+                            ...item,
+                            selectedAI: source
+                          } : item
+                        )
+                      }))
+                    }
+
+                    return (
+                      <div className={`ai-translation-row ${isDifferent ? 'has-difference' : ''}`}>
+                        {isDifferent && (
+                          <div className="difference-badge">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                              <path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/>
+                              <line x1="12" y1="9" x2="12" y2="13"/>
+                              <line x1="12" y1="17" x2="12.01" y2="17"/>
+                            </svg>
+                            翻译不一致，请选择一个采用
+                          </div>
+                        )}
+                        <div className="ai-translation-items">
+                          <div className={`ai-translation-item ${isDifferent ? 'different' : ''} ${isSelectedChatGPT ? 'selected' : ''}`}>
+                            <label>ChatGPT 翻译</label>
+                            <div
+                              className={`ai-translation-value ${isDifferent && chatgptVal ? 'clickable' : ''}`}
+                              onClick={(e) => {
+                                if (isDifferent && chatgptVal) {
+                                  e.stopPropagation()
+                                  handleSelectAI('chatgpt')
+                                }
+                              }}
+                            >
+                              {chatgptVal || '暂无'}
+                              {isSelectedChatGPT && (
+                                <svg className="check-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3">
+                                  <polyline points="20 6 9 17 4 12"/>
+                                </svg>
+                              )}
+                            </div>
+                          </div>
+                          <div className={`ai-translation-item ${isDifferent ? 'different' : ''} ${isSelectedGemini ? 'selected' : ''}`}>
+                            <label>Gemini 翻译</label>
+                            <div
+                              className={`ai-translation-value gemini ${isDifferent && geminiVal ? 'clickable' : ''}`}
+                              onClick={(e) => {
+                                if (isDifferent && geminiVal) {
+                                  e.stopPropagation()
+                                  handleSelectAI('gemini')
+                                }
+                              }}
+                            >
+                              {geminiVal || '暂无'}
+                              {isSelectedGemini && (
+                                <svg className="check-icon gemini" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3">
+                                  <polyline points="20 6 9 17 4 12"/>
+                                </svg>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    )
+                  })()}
 
                   {/* 第三排：译者翻译 */}
                   <div className="translator-input-row">
                     <label>译者翻译</label>
                     <textarea
                       className="translator-textarea"
-                      placeholder="输入翻译内容..."
+                      placeholder="如果AI翻译有误，请进行修改"
                       value={a.translation || ''}
                       onChange={(e) => {
                         const newTranslation = e.target.value
@@ -535,13 +790,6 @@ function App() {
                       }}
                       onClick={(e) => e.stopPropagation()}
                     />
-                    <div className="translator-note">
-                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                        <circle cx="12" cy="12" r="10"/>
-                        <path d="M12 16v-4M12 8h.01"/>
-                      </svg>
-                      AI翻译有误，进行修改
-                    </div>
                   </div>
 
                   {/* 备注框 */}
@@ -589,6 +837,29 @@ function App() {
                   </div>
                 </div>
               ))}
+            </div>
+
+            {/* 保存按钮 */}
+            <div className="save-section">
+              <button className={`save-btn ${saveSuccess ? 'success' : ''}`} onClick={handleSaveTranslations}>
+                {saveSuccess ? (
+                  <>
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                      <polyline points="20 6 9 17 4 12"/>
+                    </svg>
+                    保存成功
+                  </>
+                ) : (
+                  <>
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                      <path d="M19 21H5a2 2 0 01-2-2V5a2 2 0 012-2h11l5 5v11a2 2 0 01-2 2z"/>
+                      <polyline points="17 21 17 13 7 13 7 21"/>
+                      <polyline points="7 3 7 8 15 8"/>
+                    </svg>
+                    保存翻译
+                  </>
+                )}
+              </button>
             </div>
           </>
         )}
